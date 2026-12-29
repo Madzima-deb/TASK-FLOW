@@ -1,19 +1,57 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowDownRight, ArrowUpRight, Check, CheckCheck, ChevronDown, Clock3, Command, LayoutDashboard, ListTodo, LogOut, Plus, Search, Sparkles, Target, X } from 'lucide-react';
+import {
+  AlertCircle,
+  Calendar,
+  Check,
+  CheckCheck,
+  CheckCircle2,
+  ChevronDown,
+  Clock3,
+  LayoutDashboard,
+  ListTodo,
+  LogOut,
+  Plus,
+  Search,
+  X,
+} from 'lucide-react';
 import { ApiError, authApi, taskApi } from './api';
 import { AuthScreen } from './components/AuthScreen';
+import { PriorityChart } from './components/PriorityChart';
 import { TaskDialog } from './components/TaskDialog';
 import { TaskRow } from './components/TaskRow';
 import type { AuthSession, PriorityFilter, StatusFilter, Task, TaskInput, User } from './types';
 
 type Notice = { tone: 'success' | 'error'; message: string };
 
-const userInitial = (user: User): string => {
-  const source = user.name.trim() || user.email.trim();
-  return (source[0] ?? 'Y').toUpperCase();
+const timeGreeting = (date: Date): string => {
+  const hour = date.getHours();
+  if (hour < 12) return 'Good morning';
+  if (hour < 18) return 'Good afternoon';
+  return 'Good evening';
 };
 
-const userDisplayName = (user: User): string => user.name.trim() || user.email.split('@')[0] || 'Your account';
+const formatGreeting = (user: User, date: Date): string => {
+  const base = timeGreeting(date);
+  const name = user.name.trim();
+  return name ? `${base}, ${name}` : base;
+};
+
+const formatToday = (date: Date): string =>
+  new Intl.DateTimeFormat('en', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  }).format(date);
+
+const userInitial = (user: User): string => {
+  const trimmedName = user.name.trim();
+  if (trimmedName) return trimmedName[0]!.toUpperCase();
+  const trimmedEmail = user.email.trim();
+  return (trimmedEmail[0] ?? 'A').toUpperCase();
+};
+
+const accountLabel = (user: User): string => user.name.trim() || 'Your account';
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -24,9 +62,12 @@ export default function App() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [loading, setLoading] = useState(true);
   const [listError, setListError] = useState('');
+
+  // Single shared filter state used by both sidebar and task list toolbar.
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [priorityFilter, setPriorityFilter] = useState<PriorityFilter>('all');
   const [search, setSearch] = useState('');
+
   const [dialogTask, setDialogTask] = useState<Task | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -45,17 +86,21 @@ export default function App() {
     setAuthNotice(message);
   }, []);
 
-  const handleSessionExpired = useCallback((error: unknown): boolean => {
-    if (error instanceof ApiError && error.status === 401) {
-      resetToSignedOut('Your session expired. Sign in again to continue.');
-      return true;
-    }
-    return false;
-  }, [resetToSignedOut]);
+  const handleSessionExpired = useCallback(
+    (error: unknown): boolean => {
+      if (error instanceof ApiError && error.status === 401) {
+        resetToSignedOut('Your session expired. Sign in again to continue.');
+        return true;
+      }
+      return false;
+    },
+    [resetToSignedOut],
+  );
 
   useEffect(() => {
     let active = true;
-    authApi.me()
+    authApi
+      .me()
       .then((session) => {
         if (active) setUser(session.user);
       })
@@ -67,7 +112,9 @@ export default function App() {
       .finally(() => {
         if (active) setAuthChecking(false);
       });
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, []);
 
   const loadTasks = useCallback(async () => {
@@ -97,7 +144,12 @@ export default function App() {
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
       const target = event.target;
-      if (event.key === '/' && !(target instanceof HTMLInputElement) && !(target instanceof HTMLTextAreaElement) && !(target instanceof HTMLSelectElement)) {
+      if (
+        event.key === '/' &&
+        !(target instanceof HTMLInputElement) &&
+        !(target instanceof HTMLTextAreaElement) &&
+        !(target instanceof HTMLSelectElement)
+      ) {
         event.preventDefault();
         document.getElementById('task-search')?.focus();
       }
@@ -119,7 +171,10 @@ export default function App() {
       resetToSignedOut('');
     } catch (error) {
       if (!handleSessionExpired(error)) {
-        setNotice({ tone: 'error', message: error instanceof Error ? error.message : 'Could not sign out.' });
+        setNotice({
+          tone: 'error',
+          message: error instanceof Error ? error.message : 'Could not sign out.',
+        });
       }
     } finally {
       setSigningOut(false);
@@ -128,19 +183,39 @@ export default function App() {
 
   const completed = tasks.filter((task) => task.completed).length;
   const pending = tasks.length - completed;
-  const visibleTasks = useMemo(() => tasks.filter((task) => {
-    const matchesStatus = statusFilter === 'all' || task.completed === (statusFilter === 'completed');
-    const matchesPriority = priorityFilter === 'all' || task.priority === priorityFilter;
-    const query = search.trim().toLocaleLowerCase();
-    return matchesStatus && matchesPriority && (!query || `${task.title} ${task.description}`.toLocaleLowerCase().includes(query));
-  }), [tasks, statusFilter, priorityFilter, search]);
+  const totalHighPriority = tasks.filter((task) => task.priority === 'high').length;
+  const openHighPriority = tasks.filter((task) => task.priority === 'high' && !task.completed).length;
+  const completionPct = tasks.length > 0 ? Math.round((completed / tasks.length) * 100) : 0;
+
+  const visibleTasks = useMemo(
+    () =>
+      tasks.filter((task) => {
+        const matchesStatus = statusFilter === 'all' || task.completed === (statusFilter === 'completed');
+        const matchesPriority = priorityFilter === 'all' || task.priority === priorityFilter;
+        const query = search.trim().toLocaleLowerCase();
+        return (
+          matchesStatus &&
+          matchesPriority &&
+          (!query || `${task.title} ${task.description}`.toLocaleLowerCase().includes(query))
+        );
+      }),
+    [tasks, statusFilter, priorityFilter, search],
+  );
+
+  const applyFilter = (status: StatusFilter, priority: PriorityFilter) => {
+    setStatusFilter(status);
+    setPriorityFilter(priority);
+  };
+
+  const isSidebarActive = (status: StatusFilter, priority: PriorityFilter): boolean =>
+    statusFilter === status && priorityFilter === priority;
 
   const saveTask = async (input: TaskInput) => {
     setSaving(true);
     try {
       if (dialogTask) {
         const updated = await taskApi.update(dialogTask.id, input);
-        setTasks((current) => current.map((task) => task.id === updated.id ? updated : task));
+        setTasks((current) => current.map((task) => (task.id === updated.id ? updated : task)));
         setNotice({ tone: 'success', message: 'Your changes are saved.' });
       } else {
         const created = await taskApi.create(input);
@@ -161,11 +236,17 @@ export default function App() {
     setBusyId(task.id);
     try {
       const updated = await taskApi.update(task.id, { completed: !task.completed });
-      setTasks((current) => current.map((item) => item.id === updated.id ? updated : item));
-      setNotice({ tone: 'success', message: updated.completed ? 'One less thing on your mind.' : 'Task moved back to your list.' });
+      setTasks((current) => current.map((item) => (item.id === updated.id ? updated : item)));
+      setNotice({
+        tone: 'success',
+        message: updated.completed ? 'Task marked completed.' : 'Task moved back to pending.',
+      });
     } catch (error) {
       if (!handleSessionExpired(error)) {
-        setNotice({ tone: 'error', message: error instanceof Error ? error.message : 'Could not update task.' });
+        setNotice({
+          tone: 'error',
+          message: error instanceof Error ? error.message : 'Could not update task.',
+        });
       }
     } finally {
       setBusyId(null);
@@ -181,7 +262,10 @@ export default function App() {
       setNotice({ tone: 'success', message: 'Task removed from your list.' });
     } catch (error) {
       if (!handleSessionExpired(error)) {
-        setNotice({ tone: 'error', message: error instanceof Error ? error.message : 'Could not remove task.' });
+        setNotice({
+          tone: 'error',
+          message: error instanceof Error ? error.message : 'Could not remove task.',
+        });
       }
     } finally {
       setBusyId(null);
@@ -190,8 +274,8 @@ export default function App() {
 
   if (authChecking) {
     return (
-      <main className="auth-shell">
-        <div className="list-state">
+      <main className="auth-loading-shell">
+        <div className="glass-card list-state">
           <span aria-hidden="true" className="loader" />
           <h3>Checking your session</h3>
           <p>Getting your workspace ready…</p>
@@ -204,43 +288,394 @@ export default function App() {
     return <AuthScreen notice={authNotice} onAuthenticated={handleAuthenticated} />;
   }
 
-  const openCreate = () => { setDialogTask(null); setDialogOpen(true); };
-  const openEdit = (task: Task) => { setDialogTask(task); setDialogOpen(true); };
-  const greeting = new Intl.DateTimeFormat('en', { weekday: 'long' }).format(new Date());
-  const displayName = userDisplayName(user);
+  const now = new Date();
+  const greetingText = formatGreeting(user, now);
+  const todayLabel = formatToday(now);
   const initial = userInitial(user);
+  const displayName = accountLabel(user);
+  const openCreate = () => {
+    setDialogTask(null);
+    setDialogOpen(true);
+  };
+  const openEdit = (task: Task) => {
+    setDialogTask(task);
+    setDialogOpen(true);
+  };
 
-  return <div className="app-shell">
-    <aside className="sidebar">
-      <a aria-label="TaskFlow home" className="brand" href="#home"><span className="brand-icon"><CheckCheck size={19} strokeWidth={2.6} /></span><span>taskflow<span className="brand-period">.</span></span></a>
-      <div className="workspace-switcher"><div className="workspace-avatar">{initial}</div><span className="workspace-name">{displayName}<small>Personal plan</small></span></div>
-      <div className="sidebar-section"><span className="sidebar-label">WORKSPACE</span><nav aria-label="Main navigation"><a className="nav-link active" href="#overview"><LayoutDashboard size={17} /><span>Overview</span><span className="nav-active-dot" /></a><a aria-current="page" className="nav-link" href="#tasks"><ListTodo size={17} /><span>My tasks</span><span className="nav-count">{pending}</span></a></nav></div>
-      <div className="sidebar-section quick-section"><span className="sidebar-label">QUICK FILTERS</span><button className={`quick-link${statusFilter === 'pending' ? ' selected' : ''}`} onClick={() => setStatusFilter(statusFilter === 'pending' ? 'all' : 'pending')}><span className="quick-bullet today" />Today<span className="quick-count">{pending}</span></button><button className={`quick-link${priorityFilter === 'high' ? ' selected' : ''}`} onClick={() => setPriorityFilter(priorityFilter === 'high' ? 'all' : 'high')}><span className="quick-bullet priority-high" />High priority<span className="quick-count">{tasks.filter((task) => task.priority === 'high' && !task.completed).length}</span></button></div>
-      <div className="sidebar-spacer" /><div className="sidebar-bottom"><div className="profile-card"><div className="profile-avatar">{initial}</div><div className="profile-name">{displayName}<small>{user.email}</small></div><button aria-label="Sign out" className="icon-button small profile-menu" disabled={signingOut} onClick={() => void handleSignOut()} title="Sign out" type="button"><LogOut size={15} /></button></div></div>
-    </aside>
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="sidebar-header">
+          <a aria-label="TaskFlow home" className="brand" href="#dashboard">
+            <span className="brand-icon">
+              <CheckCheck size={19} strokeWidth={2.5} />
+            </span>
+            <span>
+              taskflow<span className="brand-period">.</span>
+            </span>
+          </a>
+        </div>
 
-    <main className="main-panel" id="overview">
-      <header className="topbar"><div className="breadcrumb">Workspace <span>/</span> <strong>Overview</strong></div><div className="topbar-actions"><button aria-label="Search tasks" className="top-icon" onClick={() => document.getElementById('task-search')?.focus()} type="button"><Search size={17} /></button><button className="btn-quiet signout-topbar" disabled={signingOut} onClick={() => void handleSignOut()} type="button"><LogOut size={14} /><span>Sign out</span></button><span className="topbar-divider" /><div aria-label={user.email} className="profile-avatar mini">{initial}</div></div></header>
+        <div className="sidebar-section">
+          <span className="sidebar-label">VIEWS</span>
+          <nav aria-label="Task views">
+            <button
+              aria-pressed={isSidebarActive('all', 'all')}
+              className={`nav-link${isSidebarActive('all', 'all') ? ' active' : ''}`}
+              onClick={() => applyFilter('all', 'all')}
+              type="button"
+            >
+              <LayoutDashboard size={16} />
+              <span>All tasks</span>
+              <span className="nav-count">{tasks.length}</span>
+            </button>
+            <button
+              aria-pressed={isSidebarActive('pending', 'all')}
+              className={`nav-link${isSidebarActive('pending', 'all') ? ' active' : ''}`}
+              onClick={() => applyFilter('pending', 'all')}
+              type="button"
+            >
+              <Clock3 size={16} />
+              <span>Pending</span>
+              <span className="nav-count">{pending}</span>
+            </button>
+            <button
+              aria-pressed={isSidebarActive('completed', 'all')}
+              className={`nav-link${isSidebarActive('completed', 'all') ? ' active' : ''}`}
+              onClick={() => applyFilter('completed', 'all')}
+              type="button"
+            >
+              <CheckCircle2 size={16} />
+              <span>Completed</span>
+              <span className="nav-count">{completed}</span>
+            </button>
+            <button
+              aria-pressed={isSidebarActive('pending', 'high')}
+              className={`nav-link${isSidebarActive('pending', 'high') ? ' active' : ''}`}
+              onClick={() => applyFilter('pending', 'high')}
+              type="button"
+            >
+              <AlertCircle size={16} />
+              <span>High priority</span>
+              <span className="nav-count high">{openHighPriority}</span>
+            </button>
+          </nav>
+        </div>
 
-      <div className="dashboard-content">
-        <div className="welcome-row"><div><div className="greeting"><Sparkles size={14} /> YOUR CALM, CLEAR WORKSPACE</div><h1>Make room for <span>what matters.</span></h1><p className="welcome-subtitle">A clear mind starts with a clear next step. Here's your {greeting.toLocaleLowerCase()} at a glance.</p></div><button className="btn-primary top-create" onClick={openCreate} type="button"><Plus size={17} /> New task</button></div>
+        <div className="sidebar-spacer" />
 
-        <section aria-label="Task overview statistics" className="stats-grid">
-          <article className="stat-card total-card"><div className="stat-top"><span className="stat-icon purple-icon"><Target size={17} /></span><span className="stat-caption">ALL TIME</span></div><div className="stat-number">{loading ? <span className="skeleton-number" /> : tasks.length}</div><div className="stat-label">Total tasks<span>Every little thing counts</span></div><span aria-hidden="true" className="stat-decoration total-decoration"><Command size={78} strokeWidth={0.8} /></span></article>
-          <article className="stat-card pending-card"><div className="stat-top"><span className="stat-icon amber-icon"><Clock3 size={17} /></span><span className="stat-trend"><ArrowUpRight size={13} /> IN PROGRESS</span></div><div className="stat-number">{loading ? <span className="skeleton-number" /> : pending}</div><div className="stat-label">Still in progress<span>One step at a time</span></div><span aria-hidden="true" className="stat-decoration pending-decoration"><ArrowDownRight size={84} strokeWidth={0.8} /></span></article>
-          <article className="stat-card done-card"><div className="stat-top"><span className="stat-icon green-icon"><Check size={17} /></span><span className="stat-trend done-trend"><Check size={13} /> YOU DID IT</span></div><div className="stat-number">{loading ? <span className="skeleton-number" /> : completed}</div><div className="stat-label">Completed<span>{tasks.length ? `${Math.round(completed / tasks.length * 100)}% of your list` : 'Your wins add up'}</span></div><span aria-hidden="true" className="stat-decoration done-decoration">✳</span></article>
-        </section>
+        <div className="sidebar-bottom">
+          <div className="profile-card">
+            <div aria-hidden="true" className="profile-avatar">
+              {initial}
+            </div>
+            <div className="profile-name">
+              <span>{displayName}</span>
+              <small>Personal workspace</small>
+            </div>
+            <button
+              aria-label="Sign out"
+              className="icon-button small profile-menu"
+              disabled={signingOut}
+              onClick={() => void handleSignOut()}
+              title="Sign out"
+              type="button"
+            >
+              <LogOut size={15} />
+            </button>
+          </div>
+        </div>
+      </aside>
 
-        <section aria-label="Your tasks" className="tasks-section" id="tasks"><div className="tasks-heading"><div><span className="eyebrow">YOUR TASKS</span><h2>A good place to start<span className="heading-period">.</span></h2></div><button className="btn-primary mobile-create" onClick={openCreate} type="button"><Plus size={17} /> New task</button></div>
-          <div className="task-toolbar"><div aria-label="Filter by status" className="filter-tabs" role="group">{(['all', 'pending', 'completed'] as const).map((filter) => <button aria-pressed={statusFilter === filter} className={`filter-tab${statusFilter === filter ? ' active' : ''}`} key={filter} onClick={() => setStatusFilter(filter)} type="button">{filter === 'all' ? 'All tasks' : filter === 'pending' ? 'To do' : 'Completed'}{filter === 'all' && <span className="filter-count">{tasks.length}</span>}</button>)}</div><div className="toolbar-right"><label className="search-box" htmlFor="task-search"><Search aria-hidden="true" size={15} /><input id="task-search" onChange={(event) => setSearch(event.target.value)} placeholder="Find a task..." type="search" value={search} /><kbd>/</kbd></label><label className="select-wrap"><span className="sr-only">Filter by priority</span><select aria-label="Filter by priority" onChange={(event) => setPriorityFilter(event.target.value as PriorityFilter)} value={priorityFilter}><option value="all">All priorities</option><option value="high">High priority</option><option value="medium">Medium priority</option><option value="low">Low priority</option></select><ChevronDown aria-hidden="true" size={13} /></label></div></div>
+      <main className="main-panel" id="dashboard">
+        <header className="topbar">
+          <div className="breadcrumb">
+            Workspace <span>/</span> <strong>Dashboard</strong>
+          </div>
+          <div className="topbar-actions">
+            <button
+              aria-label="Search tasks"
+              className="top-icon"
+              onClick={() => document.getElementById('task-search')?.focus()}
+              title="Search tasks (/)"
+              type="button"
+            >
+              <Search size={16} />
+            </button>
+            <button
+              aria-label="Sign out"
+              className="btn-quiet signout-topbar"
+              disabled={signingOut}
+              onClick={() => void handleSignOut()}
+              type="button"
+            >
+              <LogOut size={15} />
+              <span>Sign out</span>
+            </button>
+          </div>
+        </header>
 
-          <div aria-live="polite" className="task-list" aria-busy={loading || busyId !== null}>{loading ? <div className="list-state"><span aria-hidden="true" className="loader" /><h3>Gathering your tasks</h3><p>Getting your workspace ready…</p></div> : listError ? <div className="list-state error-state"><span className="state-art"><X size={23} /></span><h3>We couldn’t reach your list</h3><p>{listError}</p><button className="btn-secondary" onClick={() => void loadTasks()} type="button">Try again</button></div> : visibleTasks.length ? <>{visibleTasks.map((task) => <div className={busyId === task.id ? 'row-busy' : ''} key={task.id}><TaskRow task={task} onDelete={(item) => void deleteTask(item)} onEdit={openEdit} onToggle={(item) => void toggleTask(item)} /></div>)}<div className="list-footer"><span>Showing <strong>{visibleTasks.length}</strong> of <strong>{tasks.length}</strong> tasks</span><span>Small steps, steady progress <span className="footer-sparkle">✳</span></span></div></> : <div className="list-state empty-state"><span className="state-art"><ListTodo size={24} strokeWidth={1.5} /></span><h3>{tasks.length ? 'Nothing matches those filters' : 'Your list is a blank page'}</h3><p>{tasks.length ? 'Try a different search or filter to find your task.' : 'Take a breath, then add one thing you’d like to move forward.'}</p>{tasks.length ? <button className="btn-secondary" onClick={() => { setSearch(''); setStatusFilter('all'); setPriorityFilter('all'); }} type="button">Clear filters</button> : <button className="btn-primary" onClick={openCreate} type="button"><Plus size={16} /> Add your first task</button>}</div>}</div>
-        </section>
-        <footer className="page-footer"><span>Make progress at your own pace.</span><span>Made for your next small win <span className="footer-sparkle">✳</span></span></footer>
-      </div>
-    </main>
+        <div className="dashboard-content">
+          <section aria-label="Greeting" className="glass-card welcome-banner">
+            <div className="welcome-copy">
+              <div className="date-pill">
+                <Calendar size={13} aria-hidden="true" />
+                <time dateTime={now.toISOString().slice(0, 10)}>{todayLabel}</time>
+              </div>
+              <h1>{greetingText}</h1>
+              <p className="welcome-subtitle">
+                {loading
+                  ? 'Loading your tasks…'
+                  : pending === 0
+                    ? tasks.length === 0
+                      ? 'Your list is clear. Add a task to plan your day.'
+                      : 'All caught up — every task is completed.'
+                    : `You have ${pending} pending ${pending === 1 ? 'task' : 'tasks'}${openHighPriority > 0 ? `, including ${openHighPriority} high priority` : ''}.`}
+              </p>
+            </div>
+            <button className="btn-primary create-cta" onClick={openCreate} type="button">
+              <Plus size={16} />
+              New task
+            </button>
+          </section>
 
-    <TaskDialog busy={saving} onClose={() => { setDialogOpen(false); setDialogTask(null); }} onSave={saveTask} open={dialogOpen} task={dialogTask} />
-    {notice && <div className={`toast ${notice.tone}`} role={notice.tone === 'error' ? 'alert' : 'status'}><span className="toast-mark">{notice.tone === 'success' ? <Check size={14} /> : <X size={14} />}</span>{notice.message}<button aria-label="Dismiss notification" className="toast-close" onClick={() => setNotice(null)}><X size={15} /></button></div>}
-  </div>;
+          <section aria-label="Task summary" className="stats-grid">
+            <article className="stat-card accent-blue">
+              <div className="stat-top">
+                <span aria-hidden="true" className="stat-icon">
+                  <ListTodo size={17} />
+                </span>
+                <span className="stat-caption">ALL TASKS</span>
+              </div>
+              <div className="stat-number">
+                {loading ? <span className="skeleton-number" /> : tasks.length}
+              </div>
+              <div className="stat-label">Total tasks</div>
+              <div className="stat-meta">Across all priorities</div>
+            </article>
+
+            <article className="stat-card accent-amber">
+              <div className="stat-top">
+                <span aria-hidden="true" className="stat-icon">
+                  <Clock3 size={17} />
+                </span>
+                <span className="stat-caption">OPEN</span>
+              </div>
+              <div className="stat-number">
+                {loading ? <span className="skeleton-number" /> : pending}
+              </div>
+              <div className="stat-label">Pending</div>
+              <div className="stat-meta">Waiting to be finished</div>
+            </article>
+
+            <article className="stat-card accent-emerald">
+              <div className="stat-top">
+                <span aria-hidden="true" className="stat-icon">
+                  <CheckCircle2 size={17} />
+                </span>
+                <span className="stat-caption">DONE</span>
+              </div>
+              <div className="stat-number">
+                {loading ? <span className="skeleton-number" /> : completed}
+              </div>
+              <div className="stat-label">Completed</div>
+              <div className="stat-meta">
+                {tasks.length > 0 ? `${completionPct}% of all tasks` : 'No completed tasks yet'}
+              </div>
+            </article>
+
+            <article className="stat-card accent-rose">
+              <div className="stat-top">
+                <span aria-hidden="true" className="stat-icon">
+                  <AlertCircle size={17} />
+                </span>
+                <span className="stat-caption">FOCUS</span>
+              </div>
+              <div className="stat-number">
+                {loading ? <span className="skeleton-number" /> : openHighPriority}
+              </div>
+              <div className="stat-label">High priority</div>
+              <div className="stat-meta">
+                {totalHighPriority > openHighPriority
+                  ? `${totalHighPriority} total (${totalHighPriority - openHighPriority} done)`
+                  : 'Pending high-priority tasks'}
+              </div>
+            </article>
+          </section>
+
+          <PriorityChart loading={loading} tasks={tasks} />
+
+          <section aria-label="Your tasks" className="glass-card tasks-panel" id="tasks">
+            <div className="tasks-panel-header">
+              <div>
+                <span className="eyebrow">TASK LIST</span>
+                <h2>Your tasks</h2>
+              </div>
+              <button className="btn-secondary panel-create-btn" onClick={openCreate} type="button">
+                <Plus size={15} />
+                Add task
+              </button>
+            </div>
+
+            <div className="task-toolbar">
+              <div aria-label="Filter by status" className="filter-tabs" role="group">
+                {(['all', 'pending', 'completed'] as const).map((filter) => (
+                  <button
+                    aria-pressed={statusFilter === filter}
+                    className={`filter-tab${statusFilter === filter ? ' active' : ''}`}
+                    key={filter}
+                    onClick={() => setStatusFilter(filter)}
+                    type="button"
+                  >
+                    {filter === 'all' ? 'All tasks' : filter === 'pending' ? 'Pending' : 'Completed'}
+                    {filter === 'all' && <span className="filter-count">{tasks.length}</span>}
+                  </button>
+                ))}
+              </div>
+
+              <div className="toolbar-right">
+                <label className="search-box" htmlFor="task-search">
+                  <Search aria-hidden="true" size={14} />
+                  <input
+                    id="task-search"
+                    onChange={(event) => setSearch(event.target.value)}
+                    placeholder="Find a task…"
+                    type="search"
+                    value={search}
+                  />
+                  <kbd>/</kbd>
+                </label>
+
+                <label className="select-wrap">
+                  <span className="sr-only">Filter by priority</span>
+                  <select
+                    aria-label="Filter by priority"
+                    onChange={(event) => setPriorityFilter(event.target.value as PriorityFilter)}
+                    value={priorityFilter}
+                  >
+                    <option value="all">All priorities</option>
+                    <option value="high">High priority</option>
+                    <option value="medium">Medium priority</option>
+                    <option value="low">Low priority</option>
+                  </select>
+                  <ChevronDown aria-hidden="true" size={13} />
+                </label>
+              </div>
+            </div>
+
+            <div aria-busy={loading || busyId !== null} aria-live="polite" className="task-list">
+              {loading ? (
+                <div className="list-state">
+                  <span aria-hidden="true" className="loader" />
+                  <h3>Loading your tasks</h3>
+                  <p>Getting your workspace ready…</p>
+                </div>
+              ) : listError ? (
+                <div className="list-state error-state">
+                  <span className="state-art">
+                    <X size={22} />
+                  </span>
+                  <h3>Couldn’t load your tasks</h3>
+                  <p>{listError}</p>
+                  <button className="btn-secondary" onClick={() => void loadTasks()} type="button">
+                    Try again
+                  </button>
+                </div>
+              ) : visibleTasks.length > 0 ? (
+                <>
+                  {visibleTasks.map((task) => (
+                    <div className={busyId === task.id ? 'row-busy' : ''} key={task.id}>
+                      <TaskRow
+                        onDelete={(item) => void deleteTask(item)}
+                        onEdit={openEdit}
+                        onToggle={(item) => void toggleTask(item)}
+                        task={task}
+                      />
+                    </div>
+                  ))}
+                  <div className="list-footer">
+                    <span>
+                      Showing <strong>{visibleTasks.length}</strong> of <strong>{tasks.length}</strong>{' '}
+                      {tasks.length === 1 ? 'task' : 'tasks'}
+                    </span>
+                    {(statusFilter !== 'all' || priorityFilter !== 'all' || search.trim() !== '') && (
+                      <button
+                        className="clear-link"
+                        onClick={() => {
+                          setSearch('');
+                          applyFilter('all', 'all');
+                        }}
+                        type="button"
+                      >
+                        Reset filters
+                      </button>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <div className="list-state empty-state">
+                  <span className="state-art">
+                    <ListTodo size={23} strokeWidth={1.6} />
+                  </span>
+                  <h3>{tasks.length > 0 ? 'Nothing matches those filters' : 'No tasks yet'}</h3>
+                  <p>
+                    {tasks.length > 0
+                      ? 'Try a different search, status, or priority filter.'
+                      : 'Add your first task to start tracking what matters next.'}
+                  </p>
+                  {tasks.length > 0 ? (
+                    <button
+                      className="btn-secondary"
+                      onClick={() => {
+                        setSearch('');
+                        applyFilter('all', 'all');
+                      }}
+                      type="button"
+                    >
+                      Clear filters
+                    </button>
+                  ) : (
+                    <button className="btn-primary" onClick={openCreate} type="button">
+                      <Plus size={15} /> Add your first task
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </section>
+        </div>
+      </main>
+
+      <TaskDialog
+        busy={saving}
+        onClose={() => {
+          setDialogOpen(false);
+          setDialogTask(null);
+        }}
+        onSave={saveTask}
+        open={dialogOpen}
+        task={dialogTask}
+      />
+
+      {notice && (
+        <div
+          className={`toast ${notice.tone}`}
+          role={notice.tone === 'error' ? 'alert' : 'status'}
+        >
+          <span className="toast-mark">
+            {notice.tone === 'success' ? <Check size={14} /> : <X size={14} />}
+          </span>
+          <span>{notice.message}</span>
+          <button
+            aria-label="Dismiss notification"
+            className="toast-close"
+            onClick={() => setNotice(null)}
+            type="button"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      )}
+    </div>
+  );
 }
