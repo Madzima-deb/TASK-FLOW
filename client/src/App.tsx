@@ -1,13 +1,26 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowDownRight, ArrowUpRight, Check, CheckCheck, ChevronDown, Clock3, Command, LayoutDashboard, ListTodo, Plus, Search, Sparkles, Target, X } from 'lucide-react';
-import { taskApi } from './api';
+import { ArrowDownRight, ArrowUpRight, Check, CheckCheck, ChevronDown, Clock3, Command, LayoutDashboard, ListTodo, LogOut, Plus, Search, Sparkles, Target, X } from 'lucide-react';
+import { ApiError, authApi, taskApi } from './api';
+import { AuthScreen } from './components/AuthScreen';
 import { TaskDialog } from './components/TaskDialog';
 import { TaskRow } from './components/TaskRow';
-import type { PriorityFilter, StatusFilter, Task, TaskInput } from './types';
+import type { AuthSession, PriorityFilter, StatusFilter, Task, TaskInput, User } from './types';
 
 type Notice = { tone: 'success' | 'error'; message: string };
 
+const userInitial = (user: User): string => {
+  const source = user.name.trim() || user.email.trim();
+  return (source[0] ?? 'Y').toUpperCase();
+};
+
+const userDisplayName = (user: User): string => user.name.trim() || user.email.split('@')[0] || 'Your account';
+
 export default function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [authNotice, setAuthNotice] = useState('');
+  const [signingOut, setSigningOut] = useState(false);
+
   const [tasks, setTasks] = useState<Task[]>([]);
   const [loading, setLoading] = useState(true);
   const [listError, setListError] = useState('');
@@ -20,22 +33,98 @@ export default function App() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
 
-  const loadTasks = useCallback(async () => {
-    setLoading(true); setListError('');
-    try { setTasks(await taskApi.list()); }
-    catch (error) { setListError(error instanceof Error ? error.message : 'Could not load tasks.'); }
-    finally { setLoading(false); }
+  const resetToSignedOut = useCallback((message = '') => {
+    setUser(null);
+    setTasks([]);
+    setDialogOpen(false);
+    setDialogTask(null);
+    setSearch('');
+    setStatusFilter('all');
+    setPriorityFilter('all');
+    setListError('');
+    setAuthNotice(message);
   }, []);
-  useEffect(() => { void loadTasks(); }, [loadTasks]);
-  useEffect(() => { if (!notice) return; const timer = window.setTimeout(() => setNotice(null), 3400); return () => window.clearTimeout(timer); }, [notice]);
+
+  const handleSessionExpired = useCallback((error: unknown): boolean => {
+    if (error instanceof ApiError && error.status === 401) {
+      resetToSignedOut('Your session expired. Sign in again to continue.');
+      return true;
+    }
+    return false;
+  }, [resetToSignedOut]);
+
+  useEffect(() => {
+    let active = true;
+    authApi.me()
+      .then((session) => {
+        if (active) setUser(session.user);
+      })
+      .catch((error) => {
+        if (active && !(error instanceof ApiError && error.status === 401)) {
+          setAuthNotice(error instanceof Error ? error.message : 'Could not verify your session.');
+        }
+      })
+      .finally(() => {
+        if (active) setAuthChecking(false);
+      });
+    return () => { active = false; };
+  }, []);
+
+  const loadTasks = useCallback(async () => {
+    setLoading(true);
+    setListError('');
+    try {
+      setTasks(await taskApi.list());
+    } catch (error) {
+      if (!handleSessionExpired(error)) {
+        setListError(error instanceof Error ? error.message : 'Could not load tasks.');
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [handleSessionExpired]);
+
+  useEffect(() => {
+    if (user) void loadTasks();
+  }, [user, loadTasks]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 3400);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
       const target = event.target;
-      if (event.key === '/' && !(target instanceof HTMLInputElement) && !(target instanceof HTMLTextAreaElement) && !(target instanceof HTMLSelectElement)) { event.preventDefault(); document.getElementById('task-search')?.focus(); }
+      if (event.key === '/' && !(target instanceof HTMLInputElement) && !(target instanceof HTMLTextAreaElement) && !(target instanceof HTMLSelectElement)) {
+        event.preventDefault();
+        document.getElementById('task-search')?.focus();
+      }
     };
     window.addEventListener('keydown', shortcut);
     return () => window.removeEventListener('keydown', shortcut);
   }, []);
+
+  const handleAuthenticated = (session: AuthSession) => {
+    setAuthNotice('');
+    setUser(session.user);
+    setNotice(null);
+  };
+
+  const handleSignOut = async () => {
+    setSigningOut(true);
+    try {
+      await authApi.logout();
+      resetToSignedOut('');
+    } catch (error) {
+      if (!handleSessionExpired(error)) {
+        setNotice({ tone: 'error', message: error instanceof Error ? error.message : 'Could not sign out.' });
+      }
+    } finally {
+      setSigningOut(false);
+    }
+  };
 
   const completed = tasks.filter((task) => task.completed).length;
   const pending = tasks.length - completed;
@@ -49,42 +138,89 @@ export default function App() {
   const saveTask = async (input: TaskInput) => {
     setSaving(true);
     try {
-      if (dialogTask) { const updated = await taskApi.update(dialogTask.id, input); setTasks((current) => current.map((task) => task.id === updated.id ? updated : task)); setNotice({ tone: 'success', message: 'Your changes are saved.' }); }
-      else { const created = await taskApi.create(input); setTasks((current) => [created, ...current]); setNotice({ tone: 'success', message: 'A new task is on your list.' }); }
-      setDialogOpen(false); setDialogTask(null);
-    } finally { setSaving(false); }
+      if (dialogTask) {
+        const updated = await taskApi.update(dialogTask.id, input);
+        setTasks((current) => current.map((task) => task.id === updated.id ? updated : task));
+        setNotice({ tone: 'success', message: 'Your changes are saved.' });
+      } else {
+        const created = await taskApi.create(input);
+        setTasks((current) => [created, ...current]);
+        setNotice({ tone: 'success', message: 'A new task is on your list.' });
+      }
+      setDialogOpen(false);
+      setDialogTask(null);
+    } catch (error) {
+      if (handleSessionExpired(error)) return;
+      throw error;
+    } finally {
+      setSaving(false);
+    }
   };
 
   const toggleTask = async (task: Task) => {
     setBusyId(task.id);
-    try { const updated = await taskApi.update(task.id, { completed: !task.completed }); setTasks((current) => current.map((item) => item.id === updated.id ? updated : item)); setNotice({ tone: 'success', message: updated.completed ? 'One less thing on your mind.' : 'Task moved back to your list.' }); }
-    catch (error) { setNotice({ tone: 'error', message: error instanceof Error ? error.message : 'Could not update task.' }); }
-    finally { setBusyId(null); }
+    try {
+      const updated = await taskApi.update(task.id, { completed: !task.completed });
+      setTasks((current) => current.map((item) => item.id === updated.id ? updated : item));
+      setNotice({ tone: 'success', message: updated.completed ? 'One less thing on your mind.' : 'Task moved back to your list.' });
+    } catch (error) {
+      if (!handleSessionExpired(error)) {
+        setNotice({ tone: 'error', message: error instanceof Error ? error.message : 'Could not update task.' });
+      }
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const deleteTask = async (task: Task) => {
     if (!window.confirm(`Remove “${task.title}” from your list?`)) return;
     setBusyId(task.id);
-    try { await taskApi.remove(task.id); setTasks((current) => current.filter((item) => item.id !== task.id)); setNotice({ tone: 'success', message: 'Task removed from your list.' }); }
-    catch (error) { setNotice({ tone: 'error', message: error instanceof Error ? error.message : 'Could not remove task.' }); }
-    finally { setBusyId(null); }
+    try {
+      await taskApi.remove(task.id);
+      setTasks((current) => current.filter((item) => item.id !== task.id));
+      setNotice({ tone: 'success', message: 'Task removed from your list.' });
+    } catch (error) {
+      if (!handleSessionExpired(error)) {
+        setNotice({ tone: 'error', message: error instanceof Error ? error.message : 'Could not remove task.' });
+      }
+    } finally {
+      setBusyId(null);
+    }
   };
+
+  if (authChecking) {
+    return (
+      <main className="auth-shell">
+        <div className="list-state">
+          <span aria-hidden="true" className="loader" />
+          <h3>Checking your session</h3>
+          <p>Getting your workspace ready…</p>
+        </div>
+      </main>
+    );
+  }
+
+  if (!user) {
+    return <AuthScreen notice={authNotice} onAuthenticated={handleAuthenticated} />;
+  }
 
   const openCreate = () => { setDialogTask(null); setDialogOpen(true); };
   const openEdit = (task: Task) => { setDialogTask(task); setDialogOpen(true); };
   const greeting = new Intl.DateTimeFormat('en', { weekday: 'long' }).format(new Date());
+  const displayName = userDisplayName(user);
+  const initial = userInitial(user);
 
   return <div className="app-shell">
     <aside className="sidebar">
       <a aria-label="TaskFlow home" className="brand" href="#home"><span className="brand-icon"><CheckCheck size={19} strokeWidth={2.6} /></span><span>taskflow<span className="brand-period">.</span></span></a>
-      <div className="workspace-switcher"><div className="workspace-avatar">Y</div><span className="workspace-name">Your workspace<small>Personal plan</small></span></div>
+      <div className="workspace-switcher"><div className="workspace-avatar">{initial}</div><span className="workspace-name">{displayName}<small>Personal plan</small></span></div>
       <div className="sidebar-section"><span className="sidebar-label">WORKSPACE</span><nav aria-label="Main navigation"><a className="nav-link active" href="#overview"><LayoutDashboard size={17} /><span>Overview</span><span className="nav-active-dot" /></a><a aria-current="page" className="nav-link" href="#tasks"><ListTodo size={17} /><span>My tasks</span><span className="nav-count">{pending}</span></a></nav></div>
       <div className="sidebar-section quick-section"><span className="sidebar-label">QUICK FILTERS</span><button className={`quick-link${statusFilter === 'pending' ? ' selected' : ''}`} onClick={() => setStatusFilter(statusFilter === 'pending' ? 'all' : 'pending')}><span className="quick-bullet today" />Today<span className="quick-count">{pending}</span></button><button className={`quick-link${priorityFilter === 'high' ? ' selected' : ''}`} onClick={() => setPriorityFilter(priorityFilter === 'high' ? 'all' : 'high')}><span className="quick-bullet priority-high" />High priority<span className="quick-count">{tasks.filter((task) => task.priority === 'high' && !task.completed).length}</span></button></div>
-      <div className="sidebar-spacer" /><div className="sidebar-bottom"><div className="profile-card"><div className="profile-avatar">Y</div><div className="profile-name">Your account<small>Personal workspace</small></div></div></div>
+      <div className="sidebar-spacer" /><div className="sidebar-bottom"><div className="profile-card"><div className="profile-avatar">{initial}</div><div className="profile-name">{displayName}<small>{user.email}</small></div><button aria-label="Sign out" className="icon-button small profile-menu" disabled={signingOut} onClick={() => void handleSignOut()} title="Sign out" type="button"><LogOut size={15} /></button></div></div>
     </aside>
 
     <main className="main-panel" id="overview">
-      <header className="topbar"><div className="breadcrumb">Workspace <span>/</span> <strong>Overview</strong></div><div className="topbar-actions"><button aria-label="Search tasks" className="top-icon" onClick={() => document.getElementById('task-search')?.focus()}><Search size={17} /></button><span className="topbar-divider" /><div aria-label="Your account" className="profile-avatar mini">Y</div></div></header>
+      <header className="topbar"><div className="breadcrumb">Workspace <span>/</span> <strong>Overview</strong></div><div className="topbar-actions"><button aria-label="Search tasks" className="top-icon" onClick={() => document.getElementById('task-search')?.focus()} type="button"><Search size={17} /></button><button className="btn-quiet signout-topbar" disabled={signingOut} onClick={() => void handleSignOut()} type="button"><LogOut size={14} /><span>Sign out</span></button><span className="topbar-divider" /><div aria-label={user.email} className="profile-avatar mini">{initial}</div></div></header>
 
       <div className="dashboard-content">
         <div className="welcome-row"><div><div className="greeting"><Sparkles size={14} /> YOUR CALM, CLEAR WORKSPACE</div><h1>Make room for <span>what matters.</span></h1><p className="welcome-subtitle">A clear mind starts with a clear next step. Here's your {greeting.toLocaleLowerCase()} at a glance.</p></div><button className="btn-primary top-create" onClick={openCreate} type="button"><Plus size={17} /> New task</button></div>

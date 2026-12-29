@@ -29,9 +29,9 @@ export interface TaskFilters {
 }
 
 export interface TaskRepository {
-  list(filters: TaskFilters): Promise<Task[]>;
-  find(id: string): Promise<Task | undefined>;
-  create(input: CreateTaskInput): Promise<Task>;
-  update(id: string, input: UpdateTaskInput): Promise<Task | undefined>;
-  remove(id: string): Promise<boolean>;
+  list(userId: string, filters: TaskFilters): Promise<Task[]>;
+  find(userId: string, id: string): Promise<Task | undefined>;
+  create(userId: string, input: CreateTaskInput): Promise<Task>;
+  update(userId: string, id: string, input: UpdateTaskInput): Promise<Task | undefined>;
+  remove(userId: string, id: string): Promise<boolean>;
 }

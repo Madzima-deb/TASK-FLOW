@@ -17,3 +17,26 @@ export interface TaskInput {
   description: string;
   priority: Priority;
 }
+
+export interface User {
+  id: string;
+  email: string;
+  name: string;
+  createdAt: string;
+}
+
+export interface AuthSession {
+  user: User;
+  csrfToken: string;
+}
+
+export interface LoginInput {
+  email: string;
+  password: string;
+}
+
+export interface RegisterInput {
+  name: string;
+  email: string;
+  password: string;
+}
